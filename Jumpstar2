@@ -1,0 +1,651 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Level 1 - Dog Park</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(180deg, #87ceeb 0%, #bfe9ff 100%);
+      font-family: Arial, Helvetica, sans-serif;
+    }
+
+    .game-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      padding: 16px;
+    }
+
+    .game-title {
+      margin: 0;
+      color: #111827;
+      font-size: 28px;
+      font-weight: 800;
+      text-shadow: 0 2px 0 rgba(255,255,255,0.4);
+    }
+
+    canvas {
+      border: 3px solid #1f2937;
+      border-radius: 16px;
+      background: linear-gradient(180deg, #7dd3fc 0%, #bae6fd 65%, #86efac 65%, #4ade80 100%);
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.2);
+      max-width: 100%;
+      height: auto;
+    }
+
+    .controls {
+      color: #111827;
+      font-size: 14px;
+      text-align: center;
+      background: rgba(255, 255, 255, 0.8);
+      padding: 10px 14px;
+      border-radius: 12px;
+    }
+
+    .controls strong {
+      display: block;
+      margin-bottom: 4px;
+    }
+
+    .start-btn {
+      appearance: none;
+      border: 0;
+      border-radius: 999px;
+      padding: 12px 22px;
+      font-size: 16px;
+      font-weight: 700;
+      cursor: pointer;
+      background: #f59e0b;
+      color: white;
+      box-shadow: 0 8px 18px rgba(0,0,0,0.18);
+      transition: transform 0.12s ease, box-shadow 0.12s ease;
+    }
+
+    .start-btn:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 10px 20px rgba(0,0,0,0.22);
+    }
+
+    .start-btn:active {
+      transform: translateY(1px);
+    }
+  </style>
+</head>
+<body>
+  <div class="game-wrap">
+    <h1 class="game-title">Level 1 - Dog Park</h1>
+    <canvas id="game" width="420" height="640"></canvas>
+    <button id="startButton" class="start-btn">Start Game</button>
+    <div class="controls">
+      <strong>Controls</strong>
+      Press <b>Space</b>, <b>Click</b>, or <b>Tap</b> to flap. Press <b>R</b> to restart.
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const startButton = document.getElementById('startButton');
+
+    const GAME_WIDTH = canvas.width;
+    const GAME_HEIGHT = canvas.height;
+    const GROUND_HEIGHT = 90;
+    const PIPE_WIDTH = 72;
+    const PIPE_GAP = 185;
+    const PIPE_SPEED = 2.2;
+    const PIPE_INTERVAL = 1650;
+    const MIN_PIPE_SPACING = 230;
+    const GRAVITY = 0.34;
+    const FLAP_STRENGTH = -6.5;
+    const LEVEL_END_SCORE = 5;
+
+    const birdImage = new Image();
+    birdImage.src = 'https://i.postimg.cc/gG83MFVX/Husky.png';
+
+    let audioStarted = false;
+    let lastBarkMilestone = 0;
+    let audioContext = null;
+    let musicTimer = null;
+
+    // Source: "325479__n_audioman__beagle_bark_snort_interior_hard_walls-06.wav" by n_audioman
+    // License: CC BY 4.0
+    const realBark = new Audio('./325479__n_audioman__beagle_bark_snort_interior_hard_walls-06.wav');
+    realBark.volume = 0.9;
+    realBark.preload = 'auto';
+
+    const playBarkAlt = new Audio('./718991__sirdethan__dethan-play-bark.flac');
+    playBarkAlt.volume = 0.9;
+    playBarkAlt.preload = 'auto';
+
+    const game = {
+      state: 'start',
+      score: 0,
+      bestScore: Number(localStorage.getItem('flappyBestScore') || 0),
+      lastPipeTime: 0,
+      bird: {
+        x: 110,
+        y: GAME_HEIGHT / 2 - 20,
+        radius: 18,
+        velocity: 0,
+        rotation: 0
+      },
+      pipes: [],
+      clouds: [
+        { x: 40, y: 100, w: 72, h: 26, speed: 0.3 },
+        { x: 220, y: 160, w: 90, h: 30, speed: 0.2 },
+        { x: 330, y: 80, w: 60, h: 22, speed: 0.35 }
+      ]
+    };
+
+    function resetGame() {
+      game.state = 'start';
+      game.score = 0;
+      game.lastPipeTime = 0;
+      game.pipes = [];
+      game.bird.y = GAME_HEIGHT / 2 - 20;
+      game.bird.velocity = 0;
+      game.bird.rotation = 0;
+      lastBarkMilestone = 0;
+      spawnPipe();
+      game.lastPipeTime = performance.now();
+      startButton.textContent = 'Start Game';
+      startButton.style.display = 'inline-block';
+    }
+
+    function startGame() {
+      if (game.state !== 'playing') {
+        game.state = 'playing';
+      }
+      startButton.style.display = 'none';
+      ensureAudioStarted();
+      flap();
+    }
+
+    function flap() {
+      game.bird.velocity = FLAP_STRENGTH;
+    }
+
+    function ensureAudioStarted() {
+      if (audioStarted) return;
+
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+
+      audioContext = new AudioCtx();
+      audioStarted = true;
+      startBackgroundMusic();
+    }
+
+    function playTone(frequency, startTime, duration, type, volume) {
+      if (!audioContext) return;
+
+      const osc = audioContext.createOscillator();
+      const gain = audioContext.createGain();
+
+      osc.type = type;
+      osc.frequency.setValueAtTime(frequency, startTime);
+
+      gain.gain.setValueAtTime(0.0001, startTime);
+      gain.gain.exponentialRampToValueAtTime(volume, startTime + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+
+      osc.connect(gain);
+      gain.connect(audioContext.destination);
+
+      osc.start(startTime);
+      osc.stop(startTime + duration + 0.03);
+    }
+
+    function playBark() {
+      try {
+        realBark.currentTime = 0;
+        realBark.play().catch(() => {});
+      } catch (error) {
+      }
+    }
+
+    function playBarkAlternate() {
+      try {
+        playBarkAlt.currentTime = 0;
+        playBarkAlt.play().catch(() => {});
+      } catch (error) {
+      }
+    }
+
+    const musicSequence = [
+      392, 440, 523.25, 587.33, 523.25, 440, 392, 329.63,
+      349.23, 392, 440, 392, 349.23, 329.63, 293.66, 329.63,
+      392, 440, 523.25, 659.25, 587.33, 523.25, 440, 392,
+      349.23, 392, 440, 493.88, 440, 392, 349.23, 329.63
+    ];
+
+    function playMusicBar() {
+      if (!audioContext || game.state === 'gameover') return;
+
+      const now = audioContext.currentTime + 0.03;
+      const step = 0.26;
+
+      musicSequence.forEach((note, index) => {
+        const start = now + index * step;
+        playTone(note, start, 0.2, 'triangle', 0.02);
+        if (index % 4 === 0) {
+          playTone(note / 2, start, 0.16, 'sine', 0.012);
+        }
+      });
+    }
+
+    function startBackgroundMusic() {
+      if (musicTimer) return;
+      playMusicBar();
+      musicTimer = setInterval(() => {
+        if (audioContext && audioContext.state === 'suspended') {
+          audioContext.resume();
+        }
+        playMusicBar();
+      }, 8320);
+    }
+
+    function spawnPipe() {
+      const minTop = 90;
+      const maxTop = GAME_HEIGHT - GROUND_HEIGHT - PIPE_GAP - 90;
+
+      let topHeight;
+      const previousPipe = game.pipes[game.pipes.length - 1];
+
+      if (previousPipe) {
+        const minNext = Math.max(minTop, previousPipe.topHeight - 95);
+        const maxNext = Math.min(maxTop, previousPipe.topHeight + 95);
+        topHeight = Math.random() * (maxNext - minNext) + minNext;
+      } else {
+        topHeight = Math.random() * (maxTop - minTop) + minTop;
+      }
+
+      const spawnX = previousPipe
+        ? Math.max(GAME_WIDTH + PIPE_WIDTH, previousPipe.x + PIPE_WIDTH + MIN_PIPE_SPACING)
+        : GAME_WIDTH + PIPE_WIDTH;
+
+      game.pipes.push({
+        x: spawnX,
+        topHeight,
+        bottomY: topHeight + PIPE_GAP,
+        passed: false
+      });
+    }
+
+    function update(timestamp) {
+      updateClouds();
+
+      if (game.state !== 'playing') return;
+
+      const bird = game.bird;
+      bird.velocity += GRAVITY;
+      bird.y += bird.velocity;
+      bird.rotation = Math.max(-0.5, Math.min(1.2, bird.velocity * 0.08));
+
+      if (timestamp - game.lastPipeTime > PIPE_INTERVAL) {
+        const lastPipe = game.pipes[game.pipes.length - 1];
+        if (!lastPipe || GAME_WIDTH - lastPipe.x >= MIN_PIPE_SPACING) {
+          spawnPipe();
+          game.lastPipeTime = timestamp;
+        }
+      }
+
+      for (let i = game.pipes.length - 1; i >= 0; i--) {
+        const pipe = game.pipes[i];
+        pipe.x -= PIPE_SPEED;
+
+        if (!pipe.passed && pipe.x + PIPE_WIDTH < bird.x) {
+          pipe.passed = true;
+          game.score += 1;
+
+          if (game.score % 5 === 0 && game.score !== lastBarkMilestone) {
+            lastBarkMilestone = game.score;
+            if (game.score % 10 === 0) {
+              playBarkAlternate();
+            } else {
+              playBark();
+            }
+          }
+
+          if (game.score >= LEVEL_END_SCORE) {
+            completeLevel();
+            return;
+          }
+
+          if (game.score > game.bestScore) {
+            game.bestScore = game.score;
+            localStorage.setItem('flappyBestScore', String(game.bestScore));
+          }
+        }
+
+        if (pipe.x + PIPE_WIDTH < 0) {
+          game.pipes.splice(i, 1);
+        }
+      }
+
+      checkCollisions();
+    }
+
+    function updateClouds() {
+      game.clouds.forEach(cloud => {
+        cloud.x -= cloud.speed;
+        if (cloud.x + cloud.w < 0) {
+          cloud.x = GAME_WIDTH + 20;
+        }
+      });
+    }
+
+    function checkCollisions() {
+      const bird = game.bird;
+
+      if (bird.y - bird.radius <= 0) {
+        bird.y = bird.radius;
+        endGame();
+      }
+
+      if (bird.y + bird.radius >= GAME_HEIGHT - GROUND_HEIGHT) {
+        bird.y = GAME_HEIGHT - GROUND_HEIGHT - bird.radius;
+        endGame();
+      }
+
+      for (const pipe of game.pipes) {
+        const withinPipeX = bird.x + bird.radius > pipe.x && bird.x - bird.radius < pipe.x + PIPE_WIDTH;
+        const hitsTop = bird.y - bird.radius < pipe.topHeight;
+        const hitsBottom = bird.y + bird.radius > pipe.bottomY;
+
+        if (withinPipeX && (hitsTop || hitsBottom)) {
+          endGame();
+          break;
+        }
+      }
+    }
+
+    function endGame() {
+      game.state = 'gameover';
+      startButton.textContent = 'Play Again';
+      startButton.style.display = 'inline-block';
+    }
+
+    function completeLevel() {
+      game.state = 'complete';
+      startButton.textContent = 'OK';
+      startButton.style.display = 'inline-block';
+    }
+
+    function drawCloud(cloud) {
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.beginPath();
+      ctx.arc(cloud.x, cloud.y, cloud.h * 0.45, 0, Math.PI * 2);
+      ctx.arc(cloud.x + cloud.w * 0.25, cloud.y - 8, cloud.h * 0.55, 0, Math.PI * 2);
+      ctx.arc(cloud.x + cloud.w * 0.5, cloud.y, cloud.h * 0.48, 0, Math.PI * 2);
+      ctx.arc(cloud.x + cloud.w * 0.72, cloud.y + 2, cloud.h * 0.38, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function drawBackground() {
+      ctx.clearRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+      const skyGradient = ctx.createLinearGradient(0, 0, 0, GAME_HEIGHT);
+      skyGradient.addColorStop(0, '#7dd3fc');
+      skyGradient.addColorStop(0.55, '#bae6fd');
+      skyGradient.addColorStop(1, '#d9f99d');
+      ctx.fillStyle = skyGradient;
+      ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+      const sunX = GAME_WIDTH - 70;
+      const sunY = 70;
+      const sun = ctx.createRadialGradient(sunX, sunY, 10, sunX, sunY, 70);
+      sun.addColorStop(0, 'rgba(255, 244, 180, 0.95)');
+      sun.addColorStop(1, 'rgba(255, 244, 180, 0)');
+      ctx.fillStyle = sun;
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, 70, 0, Math.PI * 2);
+      ctx.fill();
+
+      game.clouds.forEach(drawCloud);
+
+      ctx.fillStyle = '#86efac';
+      ctx.beginPath();
+      ctx.arc(60, GAME_HEIGHT - GROUND_HEIGHT - 40, 90, Math.PI, 0);
+      ctx.arc(180, GAME_HEIGHT - GROUND_HEIGHT - 50, 120, Math.PI, 0);
+      ctx.arc(330, GAME_HEIGHT - GROUND_HEIGHT - 35, 100, Math.PI, 0);
+      ctx.fill();
+
+      ctx.fillStyle = '#22c55e';
+      ctx.fillRect(0, GAME_HEIGHT - GROUND_HEIGHT, GAME_WIDTH, GROUND_HEIGHT);
+
+      ctx.fillStyle = '#4ade80';
+      ctx.fillRect(0, GAME_HEIGHT - GROUND_HEIGHT, GAME_WIDTH, 18);
+
+      ctx.fillStyle = '#b45309';
+      for (let i = 0; i < 4; i++) {
+        const x = 30 + i * 110;
+        const y = GAME_HEIGHT - GROUND_HEIGHT - 110;
+        ctx.fillRect(x, y, 10, 70);
+        ctx.fillStyle = '#16a34a';
+        ctx.beginPath();
+        ctx.arc(x + 5, y - 10, 28, 0, Math.PI * 2);
+        ctx.arc(x - 12, y + 5, 24, 0, Math.PI * 2);
+        ctx.arc(x + 22, y + 7, 24, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#b45309';
+      }
+
+      ctx.fillStyle = '#92400e';
+      ctx.fillRect(115, GAME_HEIGHT - GROUND_HEIGHT - 45, 70, 12);
+      ctx.fillRect(145, GAME_HEIGHT - GROUND_HEIGHT - 85, 10, 40);
+      ctx.fillStyle = '#fef3c7';
+      ctx.font = 'bold 16px Arial';
+      ctx.textAlign = 'center';
+      ctx.fillText('DOG PARK', 150, GAME_HEIGHT - GROUND_HEIGHT - 55);
+
+      ctx.strokeStyle = '#d97706';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(250, GAME_HEIGHT - GROUND_HEIGHT - 55, 95, 40);
+      ctx.beginPath();
+      ctx.moveTo(250, GAME_HEIGHT - GROUND_HEIGHT - 35);
+      ctx.lineTo(345, GAME_HEIGHT - GROUND_HEIGHT - 35);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(298, GAME_HEIGHT - GROUND_HEIGHT - 55);
+      ctx.lineTo(298, GAME_HEIGHT - GROUND_HEIGHT - 15);
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(255,255,255,0.16)';
+      for (let x = -20; x < GAME_WIDTH + 40; x += 48) {
+        ctx.beginPath();
+        ctx.arc(x, GAME_HEIGHT - GROUND_HEIGHT + 14, 12, 0, Math.PI * 2);
+        ctx.arc(x + 12, GAME_HEIGHT - GROUND_HEIGHT + 6, 12, 0, Math.PI * 2);
+        ctx.arc(x + 24, GAME_HEIGHT - GROUND_HEIGHT + 14, 12, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function drawBoneSegment(x, y, width, height) {
+      const centerX = x + width / 2;
+      const shaftWidth = width * 0.42;
+      const shaftX = centerX - shaftWidth / 2;
+      const knobRadius = width * 0.2;
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.strokeStyle = '#d1d5db';
+      ctx.lineWidth = 2;
+
+      ctx.fillRect(shaftX, y, shaftWidth, height);
+      ctx.strokeRect(shaftX, y, shaftWidth, height);
+
+      const knobs = [
+        [shaftX, y + knobRadius],
+        [shaftX + shaftWidth, y + knobRadius],
+        [shaftX, y + height - knobRadius],
+        [shaftX + shaftWidth, y + height - knobRadius]
+      ];
+
+      for (const [kx, ky] of knobs) {
+        ctx.beginPath();
+        ctx.arc(kx, ky, knobRadius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    function drawPipe(pipe) {
+      drawBoneSegment(pipe.x, 0, PIPE_WIDTH, pipe.topHeight);
+      drawBoneSegment(
+        pipe.x,
+        pipe.bottomY,
+        PIPE_WIDTH,
+        GAME_HEIGHT - GROUND_HEIGHT - pipe.bottomY
+      );
+    }
+
+    function drawBird() {
+      const bird = game.bird;
+      ctx.save();
+      ctx.translate(bird.x, bird.y);
+      ctx.rotate(bird.rotation);
+
+      if (birdImage.complete && birdImage.naturalWidth > 0) {
+        const spriteWidth = 70;
+        const spriteHeight = 70;
+        ctx.drawImage(birdImage, -spriteWidth / 2, -spriteHeight / 2, spriteWidth, spriteHeight);
+      } else {
+        ctx.fillStyle = '#facc15';
+        ctx.beginPath();
+        ctx.arc(0, 0, bird.radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+    }
+
+    function drawScore() {
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+      ctx.lineWidth = 4;
+      ctx.font = 'bold 42px Arial';
+      ctx.textAlign = 'center';
+      ctx.strokeText(String(game.score), GAME_WIDTH / 2, 70);
+      ctx.fillText(String(game.score), GAME_WIDTH / 2, 70);
+
+      ctx.font = 'bold 18px Arial';
+      ctx.textAlign = 'left';
+      ctx.fillText(`Best: ${game.bestScore}`, 16, 34);
+    }
+
+    function drawOverlay() {
+      if (game.state === 'playing') return;
+
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+      ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+
+      if (game.state === 'start') {
+        ctx.font = 'bold 40px Arial';
+        ctx.fillText('Flappy Bird', GAME_WIDTH / 2, 220);
+        ctx.font = '20px Arial';
+        ctx.fillText('Press the start button, Space, click, or tap', GAME_WIDTH / 2, 265);
+        ctx.font = '16px Arial';
+        ctx.fillText('Music starts on first flap. Bark every 5 points.', GAME_WIDTH / 2, 295);
+        ctx.fillText('Beagle bark at 5, 15, 25. Play bark at 10, 20, 30.', GAME_WIDTH / 2, 320);
+      }
+
+      if (game.state === 'gameover') {
+        ctx.font = 'bold 40px Arial';
+        ctx.fillText('Game Over', GAME_WIDTH / 2, 220);
+        ctx.font = '20px Arial';
+        ctx.fillText(`Score: ${game.score}`, GAME_WIDTH / 2, 260);
+        ctx.fillText(`Best: ${game.bestScore}`, GAME_WIDTH / 2, 290);
+        ctx.fillText('Press R to restart', GAME_WIDTH / 2, 335);
+        ctx.fillText('Or click/tap to play again', GAME_WIDTH / 2, 365);
+      }
+
+      if (game.state === 'complete') {
+        ctx.font = 'bold 42px Arial';
+        ctx.fillText('Good job dawg', GAME_WIDTH / 2, 250);
+        ctx.font = '22px Arial';
+        ctx.fillText('Level complete at 5 points', GAME_WIDTH / 2, 290);
+        ctx.font = '18px Arial';
+        ctx.fillText('Click OK to restart', GAME_WIDTH / 2, 325);
+      }
+    }
+
+    function draw() {
+      drawBackground();
+      game.pipes.forEach(drawPipe);
+      drawBird();
+      drawScore();
+      drawOverlay();
+    }
+
+    let lastTime = 0;
+    function loop(timestamp) {
+      lastTime = timestamp;
+      update(timestamp);
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    function handleAction() {
+      if (game.state === 'start') {
+        startGame();
+        return;
+      }
+
+      if (game.state === 'playing') {
+        flap();
+        return;
+      }
+
+      if (game.state === 'gameover') {
+        resetGame();
+        startGame();
+      }
+    }
+
+    window.addEventListener('keydown', (event) => {
+      if (event.code === 'Space') {
+        event.preventDefault();
+        handleAction();
+      }
+
+      if (event.key.toLowerCase() === 'r') {
+        resetGame();
+      }
+    });
+
+    canvas.addEventListener('mousedown', handleAction);
+    startButton.addEventListener('click', () => {
+      if (game.state === 'complete') {
+        resetGame();
+        return;
+      }
+
+      if (game.state === 'gameover') {
+        resetGame();
+      }
+
+      startGame();
+    });
+    canvas.addEventListener('touchstart', (event) => {
+      event.preventDefault();
+      handleAction();
+    }, { passive: false });
+
+    resetGame();
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
